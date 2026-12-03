@@ -1,0 +1,55 @@
+[server]
+bind = "127.0.0.1:18088"
+
+[chuni_picker]
+base_url = "http://127.0.0.1:18080"
+poll_interval_ms = 500
+# 留空时自动向上查找游戏 data 目录与 aliases.json
+game_data_dir = ""
+aliases_path = ""
+
+[bili]
+# "manual" | "direct" | "blc" | "openlive"
+mode = "manual"
+# 房间号直连 / BLCdanmu 房间号模式使用
+room_id = 0
+# 可选浏览器 Cookie（含 SESSDATA 时直连可显示完整观众昵称）
+cookie = ""
+# BLCdanmu / blivechat 本地地址（支持直接粘贴 /room/... 链接）
+blc_url = "http://127.0.0.1:12450"
+# BLCdanmu 连接方式: "auth_code" | "room_id"
+blc_key_type = "auth_code"
+api_base = "https://live-open.biliapi.com"
+access_key_id = ""
+access_key_secret = ""
+app_id = 0
+auth_code = ""
+enable_super_chat = true
+reconnect_delay_secs = 5
+
+[rules]
+prefixes = ["点歌", "!点歌", "！点歌", "#点歌", "点曲"]
+# 歌单共 8 首：4 首历史记录（PgUp 往回切）+ 4 首待播展示（PgDn 切下一首）
+max_queue_len = 4
+max_history_len = 4
+max_per_user = 2
+user_cooldown_secs = 30
+global_cooldown_secs = 0
+dedup_in_queue = true
+strict_match = true
+enable_global_hotkeys = true
+card_style = "arcade"
+# 0 = 全部观众, 3 = 舰长及以上, 2 = 提督及以上, 1 = 总督
+min_guard_level = 0
+require_medal = false
+min_medal_level = 0
+sc_priority = true
+auto_jump_on_select = false
+blocked_music_ids = []
+blocked_users = []
+banner_enabled = true
+banner_text = "弹幕发送「点歌 曲名/别名/ID [难度]」即可点歌（例：点歌 千本樱 红）"
+banner_position = "top"
+banner_align = "center"
+banner_offset_x = 0
+banner_offset_y = 0

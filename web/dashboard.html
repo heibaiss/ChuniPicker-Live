@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>ChuniPicker-Live 弹幕点歌控制台</title>
+  <link rel="stylesheet" href="/dashboard.css?v=6">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <h1>ChuniPicker-Live</h1>
+        <p class="subtitle">B 站直播弹幕点歌桥接控制台</p>
+      </div>
+      <div class="status-pills" aria-live="polite">
+        <span id="pill-game" class="pill is-off">游戏未连接</span>
+        <span id="pill-select" class="pill is-off">不在选歌界面</span>
+        <span id="pill-bili" class="pill is-off">B站未连接</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div id="live-banner" class="live-banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="panel queue-panel" aria-labelledby="queue-heading">
+      <div class="panel-head">
+        <h2 id="queue-heading">点歌歌单 <span id="queue-count" class="badge">0/8</span></h2>
+        <div class="head-actions">
+          <button type="button" id="btn-card-style" class="btn btn-secondary">切换扁平风格</button>
+          <button type="button" id="btn-marquee-pause" class="btn btn-secondary">暂停滚动</button>
+          <button type="button" id="btn-accepting" class="btn btn-secondary" aria-pressed="true">暂停接歌</button>
+          <button type="button" id="btn-prev" class="btn btn-secondary" title="快捷键 PgUp">上一首 (PgUp)</button>
+          <button type="button" id="btn-next" class="btn btn-primary" title="快捷键 PgDn">下一首 (PgDn)</button>
+          <button type="button" id="btn-retry" class="btn btn-secondary">重试当前</button>
+          <button type="button" id="btn-clear" class="btn btn-danger">清空待播</button>
+        </div>
+      </div>
+
+      <div id="current-box" class="current-box">
+        <span class="current-label">当前已切曲目</span>
+        <div id="current-song" class="current-song">暂无</div>
+      </div>
+
+      <div class="history-section">
+        <div class="subhead-row">
+          <span class="subhead-title">历史记录（供 PgUp 往回切）</span>
+          <span id="history-count" class="subhead-count">0 / 4</span>
+        </div>
+        <ol id="history-list" class="history-list" aria-label="已切曲目历史记录"></ol>
+      </div>
+
+      <div class="upcoming-section">
+        <div class="subhead-row">
+          <span class="subhead-title">待播四宫格（同步显示至 OBS 透明歌单）</span>
+          <span id="upcoming-count" class="subhead-count">0 / 4</span>
+        </div>
+        <div id="upcoming-stage" class="upcoming-stage" data-banner-pos="top">
+          <div id="preview-banner" class="rules-banner" role="note" hidden></div>
+          <div id="queue-list" class="queue-grid" aria-label="待播曲目四宫格"></div>
+        </div>
+        <p id="queue-empty" class="empty-hint">暂无待播曲目。观众发送「点歌 曲名/别名/ID [难度]」或使用右侧搜歌即可加入。</p>
+      </div>
+
+      <div class="obs-bar">
+        <label for="obs-url">OBS 透明歌单浏览器源地址：</label>
+        <input id="obs-url" type="text" readonly value="">
+        <button type="button" id="btn-copy-obs" class="btn btn-secondary">复制链接</button>
+        <a class="btn btn-secondary" href="/obs" target="_blank" rel="noopener">预览 OBS 页</a>
+      </div>
+
+      <form id="banner-form" class="stack-form" action="/api/banner" method="POST" aria-labelledby="banner-fieldset-legend">
+        <fieldset class="mode-fieldset">
+          <legend id="banner-fieldset-legend">四宫格点歌规则横幅（实时同步至 OBS）</legend>
+          <div class="check-row">
+            <input id="banner-enabled" name="banner_enabled" type="checkbox" checked>
+            <label for="banner-enabled">显示点歌规则横幅</label>
+          </div>
+          <div class="field">
+            <label for="banner-text">横幅文字内容（支持换行）</label>
+            <textarea id="banner-text" name="banner_text" rows="2" placeholder="输入显示在四宫格上方或下方的点歌规则..."></textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="banner-position">显示位置</label>
+              <select id="banner-position" name="banner_position">
+                <option value="top">四宫格上方</option>
+                <option value="bottom">四宫格下方</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="banner-align">文字对齐</label>
+              <select id="banner-align" name="banner_align">
+                <option value="center">居中</option>
+                <option value="left">左对齐</option>
+                <option value="right">右对齐</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="banner-offset-x">水平微调（X）</label>
+              <div class="range-row">
+                <input id="banner-offset-x" name="banner_offset_x" type="range" min="-200" max="200" step="2" value="0">
+                <output id="banner-offset-x-val" for="banner-offset-x">0px</output>
+              </div>
+            </div>
+            <div class="field">
+              <label for="banner-offset-y">垂直微调（Y）</label>
+              <div class="range-row">
+                <input id="banner-offset-y" name="banner_offset_y" type="range" min="-200" max="200" step="2" value="0">
+                <output id="banner-offset-y-val" for="banner-offset-y">0px</output>
+              </div>
+            </div>
+          </div>
+          <div class="banner-actions">
+            <button type="submit" class="btn btn-primary">保存横幅设置</button>
+            <button type="button" id="btn-banner-reset-pos" class="btn btn-secondary">位置归零</button>
+          </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <div class="side-stack">
+      <section class="panel" aria-labelledby="manual-add-heading">
+        <div class="panel-head">
+          <h2 id="manual-add-heading">手动搜歌 / 插队</h2>
+          <button type="button" id="btn-reload-catalog" class="btn btn-secondary">同步曲库</button>
+        </div>
+        <search>
+          <form id="search-form" class="inline-form" action="/api/search" method="GET">
+            <label for="song-search-input">曲名 / 别名 / ID / 罗马音</label>
+            <div class="input-row">
+              <input id="song-search-input" name="q" type="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search" placeholder="例如：千本樱、fd、#18">
+              <button type="submit" class="btn btn-primary">搜索</button>
+            </div>
+          </form>
+        </search>
+        <ul id="search-results" class="search-results"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="bili-heading">
+        <h2 id="bili-heading">B 站直播连接设置</h2>
+        <form id="bili-form" class="stack-form" action="/api/bili/config" method="POST" aria-labelledby="bili-heading">
+          <div class="field">
+            <label for="bili-mode">运行模式</label>
+            <select id="bili-mode" name="mode">
+              <option value="manual">仅本地/手动模式</option>
+              <option value="direct">房间号直连（免开发者）</option>
+              <option value="blc">从 BLCdanmu 拉取</option>
+              <option value="openlive">B站 OpenLive（官方开放平台）</option>
+            </select>
+          </div>
+
+          <fieldset id="bili-manual-group" class="mode-fieldset" hidden>
+            <legend>本地模拟弹幕测试</legend>
+            <div class="grid-2">
+              <div class="field">
+                <label for="sim-uname">观众昵称</label>
+                <input id="sim-uname" name="sim_uname" type="text" value="测试观众">
+              </div>
+              <div class="field">
+                <label for="sim-guard">大航海</label>
+                <select id="sim-guard" name="sim_guard_level">
+                  <option value="0">普通观众</option>
+                  <option value="3">舰长</option>
+                  <option value="2">提督</option>
+                  <option value="1">总督</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="sim-msg">弹幕内容</label>
+              <input id="sim-msg" name="sim_msg" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="send" placeholder="例如：点歌 千本樱 红 或 点歌 fd ult">
+            </div>
+            <div class="check-row">
+              <input id="sim-sc" name="sim_is_super_chat" type="checkbox">
+              <label for="sim-sc">作为醒目留言（SC）发送</label>
+            </div>
+            <button type="button" id="btn-sim-send" class="btn btn-primary">发送模拟弹幕</button>
+          </fieldset>
+
+          <fieldset id="bili-direct-group" class="mode-fieldset" hidden>
+            <legend>房间号直连设置</legend>
+            <div class="field">
+              <label for="bili-room-id">直播间房间号</label>
+              <input id="bili-room-id" name="room_id" type="text" inputmode="numeric" pattern="[0-9]*" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="例如：123456，支持短号">
+            </div>
+            <div class="field">
+              <label for="bili-cookie">浏览器 Cookie（可选，留空保持不变）</label>
+              <div class="secret-row">
+                <input id="bili-cookie" name="cookie" type="password" autocomplete="off" aria-describedby="bili-cookie-hint" placeholder="可选，留空则游客连接">
+                <button type="button" class="btn btn-secondary toggle-secret" data-target="bili-cookie" aria-pressed="false">显示</button>
+              </div>
+              <p id="bili-cookie-hint" class="field-hint">可选填含 SESSDATA 的 Cookie 以显示完整观众昵称；留空则游客连接。</p>
+            </div>
+            <div id="bili-clear-cookie-row" class="check-row" hidden>
+              <input id="bili-clear-cookie" name="clear_cookie" type="checkbox">
+              <label for="bili-clear-cookie">清空已保存的 Cookie</label>
+            </div>
+          </fieldset>
+
+          <fieldset id="bili-blc-group" class="mode-fieldset" hidden>
+            <legend>BLCdanmu / blivechat 拉取设置</legend>
+            <div class="field">
+              <label for="bili-blc-url">BLCdanmu 地址</label>
+              <input id="bili-blc-url" name="blc_url" type="text" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="bili-blc-url-hint" value="http://127.0.0.1:12450">
+              <p id="bili-blc-url-hint" class="field-hint">连接本机运行的 BLCdanmu / blivechat（默认 http://127.0.0.1:12450），也可直接粘贴房间链接。</p>
+            </div>
+            <div class="field">
+              <label for="bili-blc-key-type">连接方式</label>
+              <select id="bili-blc-key-type" name="blc_key_type">
+                <option value="auth_code">主播身份码（推荐）</option>
+                <option value="room_id">直播间房间号</option>
+              </select>
+            </div>
+            <div id="bili-blc-auth-row" class="field">
+              <label for="bili-blc-auth-code">主播身份码（留空保持不变）</label>
+              <div class="secret-row">
+                <input id="bili-blc-auth-code" name="blc_auth_code" type="password" autocomplete="off" placeholder="粘贴 BLCdanmu 使用的身份码">
+                <button type="button" class="btn btn-secondary toggle-secret" data-target="bili-blc-auth-code" aria-pressed="false">显示</button>
+              </div>
+            </div>
+            <div id="bili-blc-room-row" class="field" hidden>
+              <label for="bili-blc-room-id">直播间房间号</label>
+              <input id="bili-blc-room-id" name="blc_room_id" type="text" inputmode="numeric" pattern="[0-9]*" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="例如：123456">
+            </div>
+          </fieldset>
+
+          <details id="bili-openlive-details" class="disclosure" hidden>
+            <summary>OpenLive 开放平台设置（默认折叠 · 需开发者资质）</summary>
+            <div class="disclosure-body">
+              <div class="field">
+                <label for="bili-app-id">App ID</label>
+                <input id="bili-app-id" name="app_id" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="开放平台项目 ID">
+              </div>
+              <div class="field">
+                <label for="bili-api-base">API 地址</label>
+                <input id="bili-api-base" name="api_base" type="url" autocorrect="off" autocapitalize="none" spellcheck="false" value="https://live-open.biliapi.com">
+              </div>
+              <div class="field">
+                <label for="bili-ak-id">AccessKey ID</label>
+                <input id="bili-ak-id" name="access_key_id" type="text" autocorrect="off" autocapitalize="none" spellcheck="false">
+              </div>
+              <div class="field">
+                <label for="bili-ak-sec">AccessKey Secret（留空保持不变）</label>
+                <div class="secret-row">
+                  <input id="bili-ak-sec" name="access_key_secret" type="password" autocomplete="off">
+                  <button type="button" class="btn btn-secondary toggle-secret" data-target="bili-ak-sec" aria-pressed="false">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="bili-code">主播身份码（留空保持不变）</label>
+                <div class="secret-row">
+                  <input id="bili-code" name="auth_code" type="password" autocomplete="off">
+                  <button type="button" class="btn btn-secondary toggle-secret" data-target="bili-code" aria-pressed="false">显示</button>
+                </div>
+              </div>
+            </div>
+          </details>
+
+          <div class="check-row">
+            <input id="bili-sc" name="enable_super_chat" type="checkbox" checked>
+            <label for="bili-sc">接收醒目留言（Super Chat）点歌</label>
+          </div>
+          <button type="submit" class="btn btn-primary">保存并重连 B 站</button>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="rules-heading">
+        <h2 id="rules-heading">点歌规则配置</h2>
+        <form id="rules-form" class="stack-form" action="/api/rules" method="POST" aria-labelledby="rules-heading">
+          <div class="field">
+            <label for="rule-prefixes">点歌前缀（逗号分隔）</label>
+            <input id="rule-prefixes" name="prefixes" type="text" autocorrect="off" autocapitalize="none" spellcheck="false">
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="rule-max-q">待播上限 (后N首)</label>
+              <input id="rule-max-q" name="max_queue_len" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="0=不限">
+            </div>
+            <div class="field">
+              <label for="rule-max-hist">历史上限 (前N首)</label>
+              <input id="rule-max-hist" name="max_history_len" type="text" inputmode="numeric" pattern="[0-9]+">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="rule-cd">单人点歌间隔(秒)</label>
+              <input id="rule-cd" name="user_cooldown_secs" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="0=不限">
+            </div>
+            <div class="field">
+              <label for="rule-global-cd">全局点歌间隔(秒)</label>
+              <input id="rule-global-cd" name="global_cooldown_secs" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="0=不限">
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="rule-max-user">每人上限</label>
+              <input id="rule-max-user" name="max_per_user" type="text" inputmode="numeric" pattern="[0-9]+" placeholder="0=不限">
+            </div>
+            <div class="field">
+              <label for="rule-guard">最低大航海</label>
+              <select id="rule-guard" name="min_guard_level">
+                <option value="0">全部观众</option>
+                <option value="3">舰长及以上</option>
+                <option value="2">提督及以上</option>
+                <option value="1">仅总督</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="rule-medal-lv">最低牌子等级</label>
+              <input id="rule-medal-lv" name="min_medal_level" type="text" inputmode="numeric" pattern="[0-9]+">
+            </div>
+            <div class="field">
+              <label for="rule-card-style">点歌卡片显示风格</label>
+              <select id="rule-card-style" name="card_style">
+                <option value="arcade">游戏街机风格（默认）</option>
+                <option value="flat">ChuniPicker 扁平风格</option>
+              </select>
+            </div>
+          </div>
+          <div class="check-row">
+            <input id="rule-strict" name="strict_match" type="checkbox" checked>
+            <label for="rule-strict">严格匹配模式（仅匹配原版曲名 / ChuniPicker 别名 / ID）</label>
+          </div>
+          <div class="check-row">
+            <input id="rule-hotkeys" name="enable_global_hotkeys" type="checkbox" checked>
+            <label for="rule-hotkeys">开启全局切歌快捷键（PgUp 上一首 / PgDn 下一首）</label>
+          </div>
+          <div class="check-row">
+            <input id="rule-req-medal" name="require_medal" type="checkbox">
+            <label for="rule-req-medal">要求佩戴本房间粉丝牌</label>
+          </div>
+          <div class="check-row">
+            <input id="rule-dedup" name="dedup_in_queue" type="checkbox" checked>
+            <label for="rule-dedup">队列内曲目去重</label>
+          </div>
+          <div class="check-row">
+            <input id="rule-sc-prio" name="sc_priority" type="checkbox" checked>
+            <label for="rule-sc-prio">SC 点歌自动插队到队首</label>
+          </div>
+          <div class="check-row">
+            <input id="rule-auto-jump" name="auto_jump_on_select" type="checkbox">
+            <label for="rule-auto-jump">回到选歌界面时自动跳下一首</label>
+          </div>
+          <button type="submit" class="btn btn-primary">保存点歌规则</button>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="logs-heading">
+        <h2 id="logs-heading">实时事件日志</h2>
+        <ul id="event-logs" class="event-logs"></ul>
+      </section>
+    </div>
+  </main>
+
+  <script src="/dashboard.js?v=9"></script>
+</body>
+</html>

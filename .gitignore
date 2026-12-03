@@ -1,0 +1,10 @@
+/target/
+/dist/
+config.toml
+*.exe
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

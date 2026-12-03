@@ -1,0 +1,425 @@
+:root {
+  --mate-navy: #14223a;
+  --mate-gold: #ffcf28;
+  --diff-basic: #00b878;
+  --diff-adv: #ff8c12;
+  --diff-exp: #ef2836;
+  --diff-mas: #9228dc;
+  --diff-ult: #21252e;
+  --diff-we: #14b8a6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Hiragino Kaku Gothic ProN", system-ui, sans-serif;
+}
+
+.obs-stage {
+  container-type: inline-size;
+  width: min(100vw, 78vh);
+  margin: 0;
+  padding: 2.5cqi;
+  display: flex;
+  flex-direction: column;
+  gap: 2.2cqi;
+  background: transparent;
+}
+
+.obs-stage[data-has-banner="1"] {
+  width: min(100vw, 74vh);
+}
+
+.obs-grid {
+  order: 1;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2.6cqi;
+  background: transparent;
+}
+
+.obs-banner {
+  order: 0;
+  width: 100%;
+  padding: 2cqi 3cqi;
+  border-radius: 1.6cqi;
+  background: rgba(20, 34, 58, 0.92);
+  border: 2px solid var(--mate-gold);
+  color: #fffdf5;
+  font-size: 3.3cqi;
+  font-weight: 800;
+  line-height: 1.35;
+  box-shadow: 0 3px 0 rgba(20, 34, 58, 0.3), 0 6px 14px rgba(15, 23, 42, 0.35);
+  transform: translate(var(--banner-x, 0px), var(--banner-y, 0px));
+}
+
+.obs-banner[hidden] {
+  display: none;
+}
+
+.obs-stage[data-banner-pos="bottom"] .obs-banner {
+  order: 2;
+}
+
+.obs-banner.is-feedback-ok {
+  background: rgba(14, 42, 34, 0.95);
+  border-color: #4ade80;
+}
+
+.obs-banner.is-feedback-err {
+  background: rgba(50, 18, 24, 0.95);
+  border-color: #f87171;
+}
+
+.obs-banner-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4cqi;
+  width: 100%;
+}
+
+.obs-banner-inner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.8cqi;
+  width: 100%;
+}
+
+.obs-fb-pill {
+  flex-shrink: 0;
+  padding: 0.4cqi 1.5cqi;
+  border-radius: 999px;
+  font-size: 2.7cqi;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+}
+
+.obs-banner.is-feedback-ok .obs-fb-pill {
+  background: #15803d;
+  color: #dcfce7;
+  border: 1px solid #4ade80;
+}
+
+.obs-fb-msg {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-inline-size: 0;
+  text-align: center;
+}
+
+.obs-fb-msg:not(.is-marquee) {
+  width: auto;
+}
+
+.obs-fb-msg.is-marquee {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+/* Single-line marquee: compositor transform only, reduced-motion aware */
+.marquee-box {
+  display: block;
+  width: 100%;
+  min-inline-size: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.marquee-track {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  will-change: transform;
+}
+
+.marquee-box:not(.is-marquee) .marquee-seg {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.marquee-box.is-marquee {
+  text-align: left !important;
+}
+
+.marquee-box.is-marquee .marquee-track {
+  max-width: none;
+}
+
+.marquee-box.is-marquee .marquee-seg {
+  padding-inline-end: 2.5em;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .marquee-box.is-marquee .marquee-track {
+    animation: chuni-marquee var(--marquee-duration, 10s) linear infinite;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marquee-box.is-marquee .marquee-seg[aria-hidden="true"] {
+    display: none;
+  }
+  .marquee-box.is-marquee .marquee-track {
+    max-width: 100%;
+  }
+  .marquee-box.is-marquee .marquee-seg {
+    padding-inline-end: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@keyframes chuni-marquee {
+  0%, 12% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.chuni-card {
+  container-type: inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  background: #fffdf5;
+  border: 2px solid var(--mate-navy);
+  border-radius: 1.8cqi;
+  overflow: hidden;
+  box-shadow: 0 3px 0 rgba(20, 34, 58, 0.18), 0 5px 12px rgba(100, 116, 139, 0.28);
+}
+
+.chuni-card.is-sc {
+  border-color: #d97706;
+  box-shadow: 0 0 0 3px var(--mate-gold), 0 5px 0 #b45309, 0 10px 20px rgba(180, 83, 9, 0.35);
+}
+
+.chuni-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 427 / 412;
+  background-color: #1e3148;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  overflow: hidden;
+}
+
+.chuni-stage.box-basic { --card-accent: var(--diff-basic); }
+.chuni-stage.box-adv   { --card-accent: var(--diff-adv); }
+.chuni-stage.box-exp   { --card-accent: var(--diff-exp); }
+.chuni-stage.box-mas   { --card-accent: var(--diff-mas); }
+.chuni-stage.box-ult   { --card-accent: var(--diff-ult); }
+.chuni-stage.box-we    { --card-accent: var(--diff-we); }
+
+.chuni-jacket {
+  position: absolute;
+  left: 12.65%;
+  top: 7.04%;
+  width: 74.00%;
+  height: 76.70%;
+  object-fit: cover;
+  display: block;
+  border-radius: 2px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+}
+
+.chuni-level-box {
+  position: absolute;
+  left: 2.2%;
+  right: auto;
+  bottom: 0.8%;
+  width: 19cqi;
+  min-height: 23.5cqi;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border: 1.5px solid #ffffff;
+  border-radius: 2px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+}
+
+.chuni-level-lbl {
+  width: 100%;
+  text-align: center;
+  background: #f8fafc;
+  color: #163042;
+  font-size: 3.6cqi;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  padding: 1cqi 0;
+}
+
+.chuni-level-num {
+  width: 100%;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  background: #163042;
+  color: #ffffff;
+  font-size: 10.5cqi;
+  font-weight: 900;
+  line-height: 1;
+  padding: 1.6cqi 0 2cqi;
+  font-variant-numeric: tabular-nums;
+}
+
+.chuni-level-val {
+  position: relative;
+  display: inline-block;
+  line-height: 1;
+}
+
+.chuni-level-plus {
+  position: absolute;
+  left: 100%;
+  top: -0.18em;
+  font-size: 0.48em;
+  line-height: 1;
+  margin-left: 0.02em;
+}
+
+.chuni-sc-badge {
+  position: absolute;
+  top: 2.5cqi;
+  right: 2.5cqi;
+  padding: 1.2cqi 2.6cqi;
+  border-radius: 1.6cqi;
+  background: linear-gradient(180deg, #ffe55e 0%, #f59e0b 100%);
+  color: #1c1917;
+  font-size: 4.5cqi;
+  font-weight: 900;
+  border: max(1.5px, 0.6cqi) solid #ffffff;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.3);
+}
+
+.chuni-card-body {
+  padding: 2.8cqi 3.4cqi;
+  background: #fffdf5;
+  background-image: none;
+  border-top: max(2px, 1.2cqi) solid var(--card-accent, var(--diff-mas));
+  color: #14223a;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 0.8cqi;
+}
+
+.chuni-card.box-basic .chuni-card-body { border-top-color: var(--diff-basic); }
+.chuni-card.box-adv   .chuni-card-body { border-top-color: var(--diff-adv); }
+.chuni-card.box-exp   .chuni-card-body { border-top-color: var(--diff-exp); }
+.chuni-card.box-mas   .chuni-card-body { border-top-color: var(--diff-mas); }
+.chuni-card.box-ult   .chuni-card-body { border-top-color: #ef2836; }
+.chuni-card.box-we    .chuni-card-body { border-top-color: var(--diff-we); }
+
+.chuni-song-title {
+  width: 100%;
+  padding-bottom: 1.4cqi;
+  border-bottom: 1px solid #d5dce4;
+  font-size: 5.8cqi;
+  font-weight: 900;
+  line-height: 1.25;
+  color: #14223a;
+  text-shadow: none;
+}
+
+.chuni-requester {
+  width: 100%;
+  margin-top: 1cqi;
+  font-size: 4.8cqi;
+  font-weight: 700;
+  color: #4b586b;
+}
+
+html[data-compact="1"] .obs-stage {
+  width: min(100vw, 78vh);
+  gap: 1.6cqi;
+  padding: 1.5cqi;
+}
+
+html[data-compact="1"] .obs-stage[data-has-banner="1"] {
+  width: min(100vw, 74vh);
+}
+
+html[data-compact="1"] .obs-grid {
+  gap: 1.8cqi;
+}
+
+html[data-compact="1"] .chuni-song-title {
+  font-size: 5.8cqi;
+}
+
+html[data-compact="1"] .chuni-requester {
+  font-size: 4.8cqi;
+}
+
+/* ChuniPicker Flat Card Style (banner keeps unified arcade style) */
+html[data-card-style="flat"] .chuni-card {
+  background: #ffffff;
+  border: 2px solid #ffffff;
+  border-radius: 0;
+  box-shadow: 0 4px 6px -3px rgba(100, 116, 139, 0.35), 0 0 0 1px rgba(203, 213, 225, 0.85);
+}
+
+html[data-card-style="flat"] .chuni-card.is-sc {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #fff275, 0 0 18px 5px rgba(255, 224, 56, 0.90);
+}
+
+html[data-card-style="flat"] .chuni-stage,
+html[data-card-style="flat"] .chuni-jacket,
+html[data-card-style="flat"] .chuni-level-box {
+  border-radius: 0;
+}
+
+html[data-card-style="flat"] .chuni-level-box {
+  border: 1.5px solid #ffffff;
+  box-shadow: none;
+}
+
+html[data-card-style="flat"] .chuni-card-body {
+  background: #ffffff;
+  background-image: none;
+  border-top: none;
+  align-items: center;
+  text-align: center;
+  padding: 2.8cqi 3.4cqi;
+}
+
+html[data-card-style="flat"] .chuni-song-title {
+  width: 100%;
+  padding-bottom: 1.4cqi;
+  border-bottom: 1px solid #d5dce4;
+  color: #1a2638;
+  text-shadow: none;
+}
+
+html[data-card-style="flat"] .chuni-requester {
+  color: #4b586b;
+  font-weight: 700;
+  margin-top: 1cqi;
+}

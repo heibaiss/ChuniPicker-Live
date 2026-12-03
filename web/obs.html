@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN" data-card-style="arcade">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChuniPicker-Live OBS 四宫格歌单</title>
+  <link rel="stylesheet" href="/obs.css?v=5">
+</head>
+<body>
+  <div class="obs-stage" id="obs-stage" data-banner-pos="top" data-has-banner="0">
+    <div class="obs-banner" id="obs-banner" role="note" hidden></div>
+    <main class="obs-grid" id="obs-grid" aria-live="polite"></main>
+  </div>
+
+  <script>
+    (() => {
+      const params = new URLSearchParams(location.search);
+      const maxItems = Math.max(1, Math.min(4, Number(params.get("max") || 4)));
+      const forcedStyle = params.get("style");
+      const forcedBanner = params.get("banner");
+      if (forcedStyle === "flat" || forcedStyle === "arcade") {
+        document.documentElement.dataset.cardStyle = forcedStyle;
+      }
+      if (params.get("compact") === "1") {
+        document.documentElement.dataset.compact = "1";
+      }
+
+      const FALLBACK_JACKET =
+        "data:image/svg+xml," +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#14223a"/><text x="40" y="45" text-anchor="middle" font-size="12" fill="#ffcf28" font-family="sans-serif">CHUNI</text></svg>'
+        );
+
+      const PLACEHOLDER_JACKET =
+        "data:image/svg+xml," +
+        encodeURIComponent(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" fill="#64748b"/><text x="40" y="41" text-anchor="middle" dominant-baseline="central" font-size="60" font-weight="900" fill="#ffffff" font-family="Segoe UI, Arial, sans-serif">?</text></svg>'
+        );
+
+      const BOX_THEMES = ["box-basic", "box-adv", "box-exp", "box-mas", "box-ult", "box-we"];
+      const placeholderBoxes = Array.from({ length: 4 }, () =>
+        BOX_THEMES[Math.floor(Math.random() * BOX_THEMES.length)]
+      );
+
+      const stageEl = document.getElementById("obs-stage");
+      const bannerEl = document.getElementById("obs-banner");
+      const gridEl = document.getElementById("obs-grid");
+
+      let sseInitialized = false;
+      let lastFeedbackSeq = 0;
+      let activeFeedback = null;
+      let feedbackTimer = null;
+      let lastRulesSnapshot = {};
+      let lastBannerRenderKey = "";
+      let lastQueueRenderKey = "";
+
+      function mountMarquee(el, text, speedPx = 48) {
+        el.className = `${el.className.replace(/\bis-marquee\b/g, "").trim()} marquee-box`.trim();
+        el.dataset.marqueeSpeed = String(speedPx);
+        el.textContent = "";
+        const track = document.createElement("span");
+        track.className = "marquee-track";
+        const seg = document.createElement("span");
+        seg.className = "marquee-seg";
+        seg.textContent = text;
+        track.appendChild(seg);
+        el.appendChild(track);
+      }
+
+      function syncMarqueeBox(box) {
+        const track = box.querySelector(".marquee-track");
+        const firstSeg = track && track.querySelector(".marquee-seg");
+        if (!track || !firstSeg) return;
+        box.classList.remove("is-marquee");
+        for (const extra of track.querySelectorAll('.marquee-seg[aria-hidden="true"]')) {
+          extra.remove();
+        }
+        const avail = box.clientWidth;
+        const fullW = firstSeg.scrollWidth;
+        if (avail > 0 && fullW > avail + 1) {
+          const clone = firstSeg.cloneNode(true);
+          clone.setAttribute("aria-hidden", "true");
+          track.appendChild(clone);
+          const speedPx = Number(box.dataset.marqueeSpeed || 48);
+          const dur = Math.max(6, (fullW + 24) / speedPx);
+          box.style.setProperty("--marquee-duration", `${dur.toFixed(2)}s`);
+          box.classList.add("is-marquee");
+        }
+      }
+
+      function refreshAllMarquees() {
+        for (const box of document.querySelectorAll(".marquee-box")) {
+          syncMarqueeBox(box);
+        }
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => refreshAllMarquees());
+        ro.observe(stageEl);
+      }
+
+      function assetForBox(boxClass) {
+        switch (boxClass) {
+          case "box-adv": return "/api/asset/card-adv.png";
+          case "box-exp": return "/api/asset/card-exp.png";
+          case "box-mas": return "/api/asset/card-mas.png";
+          case "box-ult": return "/api/asset/card-ult.png";
+          case "box-we": return "/api/asset/card-we.png";
+          default: return "/api/asset/card-basic.png";
+        }
+      }
+
+      function createLevelBox(lvStr) {
+        const box = document.createElement("div");
+        box.className = "chuni-level-box";
+
+        const lbl = document.createElement("span");
+        lbl.className = "chuni-level-lbl";
+        lbl.textContent = "LEVEL";
+
+        const num = document.createElement("span");
+        num.className = "chuni-level-num";
+
+        const val = document.createElement("span");
+        val.className = "chuni-level-val";
+        const text = String(lvStr);
+        if (text.endsWith("+")) {
+          val.append(document.createTextNode(text.slice(0, -1)));
+          const sup = document.createElement("sup");
+          sup.className = "chuni-level-plus";
+          sup.textContent = "+";
+          val.append(sup);
+        } else {
+          val.textContent = text;
+        }
+        num.append(val);
+        box.append(lbl, num);
+        return box;
+      }
+
+      function handleFeedbackUpdate(fb, isFromSse) {
+        if (!isFromSse) return;
+        if (!sseInitialized) {
+          sseInitialized = true;
+          if (fb && typeof fb.seq === "number") {
+            lastFeedbackSeq = fb.seq;
+            const ageMs = Date.now() - Number(fb.ts_ms || 0);
+            if (ageMs > -5000 && ageMs < 6000) {
+              showFeedback(fb, Math.max(2500, 6000 - Math.max(0, ageMs)));
+            }
+          } else {
+            lastFeedbackSeq = 0;
+          }
+          return;
+        }
+        if (fb && typeof fb.seq === "number" && fb.seq !== lastFeedbackSeq) {
+          lastFeedbackSeq = fb.seq;
+          const dur = Math.max(6000, Math.min(12000, String(fb.message || "").length * 220));
+          showFeedback(fb, dur);
+        }
+      }
+
+      function showFeedback(fb, durationMs) {
+        activeFeedback = fb;
+        if (feedbackTimer) {
+          clearTimeout(feedbackTimer);
+        }
+        feedbackTimer = setTimeout(() => {
+          activeFeedback = null;
+          feedbackTimer = null;
+          renderBanner(lastRulesSnapshot);
+          requestAnimationFrame(refreshAllMarquees);
+        }, durationMs);
+      }
+
+      function renderBanner(rules) {
+        lastRulesSnapshot = rules || {};
+        const text = (rules && typeof rules.banner_text === "string" ? rules.banner_text : "").trim();
+        let pos = rules && rules.banner_position === "bottom" ? "bottom" : "top";
+        let rulesEnabled = Boolean(rules && rules.banner_enabled) && text.length > 0;
+        if (forcedBanner === "off" || forcedBanner === "0") {
+          rulesEnabled = false;
+        } else if (forcedBanner === "top" || forcedBanner === "bottom") {
+          pos = forcedBanner;
+          if (text.length > 0) rulesEnabled = true;
+        }
+
+        const showingFb = Boolean(activeFeedback) && forcedBanner !== "off" && forcedBanner !== "0";
+        const enabled = showingFb || rulesEnabled;
+        const align =
+          rules && (rules.banner_align === "left" || rules.banner_align === "right")
+            ? rules.banner_align
+            : "center";
+        const ox = Number((rules && rules.banner_offset_x) || 0);
+        const oy = Number((rules && rules.banner_offset_y) || 0);
+        const kind = showingFb ? (activeFeedback.ok ? "ok" : "err") : "rules";
+        const contentKey = showingFb ? `${activeFeedback.seq}:${activeFeedback.message}` : text;
+        const renderKey = `${enabled}|${pos}|${align}|${ox}|${oy}|${kind}|${contentKey}`;
+
+        stageEl.dataset.bannerPos = pos;
+        stageEl.dataset.hasBanner = enabled ? "1" : "0";
+        bannerEl.hidden = !enabled;
+
+        if (!enabled) {
+          if (lastBannerRenderKey !== renderKey) {
+            lastBannerRenderKey = renderKey;
+            bannerEl.className = "obs-banner";
+            bannerEl.textContent = "";
+          }
+          return;
+        }
+
+        bannerEl.style.setProperty("--banner-x", `${Number.isFinite(ox) ? ox : 0}px`);
+        bannerEl.style.setProperty("--banner-y", `${Number.isFinite(oy) ? oy : 0}px`);
+
+        if (lastBannerRenderKey === renderKey) {
+          return;
+        }
+        lastBannerRenderKey = renderKey;
+
+        bannerEl.className =
+          "obs-banner" +
+          (showingFb ? (activeFeedback.ok ? " is-feedback-ok" : " is-feedback-err") : "");
+        bannerEl.textContent = "";
+
+        if (showingFb) {
+          const inner = document.createElement("div");
+          inner.className = "obs-banner-inner";
+          const msgBox = document.createElement("div");
+          msgBox.className = "obs-fb-msg";
+          mountMarquee(msgBox, activeFeedback.message || "", 46);
+          if (activeFeedback.ok) {
+            const pill = document.createElement("span");
+            pill.className = "obs-fb-pill";
+            pill.textContent = "点歌成功";
+            inner.append(pill, msgBox);
+          } else {
+            inner.append(msgBox);
+          }
+          bannerEl.appendChild(inner);
+        } else {
+          const linesWrap = document.createElement("div");
+          linesWrap.className = "obs-banner-lines";
+          for (const line of text.split(/\r?\n/)) {
+            const lineEl = document.createElement("div");
+            lineEl.className = "obs-banner-line";
+            lineEl.style.textAlign = align;
+            mountMarquee(lineEl, line, 44);
+            linesWrap.appendChild(lineEl);
+          }
+          bannerEl.appendChild(linesWrap);
+        }
+      }
+
+      function render(snap, isFromSse = false) {
+        if (forcedStyle !== "flat" && forcedStyle !== "arcade") {
+          const srvStyle = snap.rules && snap.rules.card_style === "flat" ? "flat" : "arcade";
+          document.documentElement.dataset.cardStyle = srvStyle;
+        }
+        handleFeedbackUpdate(snap.last_feedback || null, isFromSse);
+        renderBanner(snap.rules || {});
+
+        const realItems = (snap.queue || []).slice(0, maxItems);
+        const queueKey = JSON.stringify(
+          realItems.map((it) => [it.uid, it.music_id, it.title, it.requester_name, it.box_class, it.box_level, it.diff_label, it.is_sc, it.sc_price])
+        );
+        if (queueKey === lastQueueRenderKey) {
+          requestAnimationFrame(refreshAllMarquees);
+          return;
+        }
+        lastQueueRenderKey = queueKey;
+
+        gridEl.innerHTML = "";
+        for (let i = 0; i < maxItems; i++) {
+          const item = realItems[i] || null;
+          const isPlaceholder = !item;
+          const boxCls = isPlaceholder ? placeholderBoxes[i] : (item.box_class || "box-mas");
+          const card = document.createElement("article");
+          card.className =
+            `chuni-card ${boxCls}` +
+            (isPlaceholder ? " is-placeholder" : "") +
+            (item && item.is_sc ? " is-sc" : "");
+
+          const stage = document.createElement("div");
+          stage.className = `chuni-stage ${boxCls}`;
+          stage.style.backgroundImage = `url("${assetForBox(boxCls)}")`;
+
+          const img = document.createElement("img");
+          img.className = "chuni-jacket";
+          if (isPlaceholder) {
+            img.alt = "等待点歌";
+            img.src = PLACEHOLDER_JACKET;
+          } else {
+            img.alt = item.title;
+            img.src = `/api/jacket/${item.music_id}`;
+            img.onerror = () => {
+              img.onerror = null;
+              img.src = FALLBACK_JACKET;
+            };
+          }
+          stage.appendChild(img);
+
+          const lv = isPlaceholder ? "?" : item.box_level;
+          if (lv) {
+            stage.appendChild(createLevelBox(lv));
+          }
+
+          if (item && item.is_sc) {
+            const sc = document.createElement("span");
+            sc.className = "chuni-sc-badge";
+            sc.textContent = `SC ¥${item.sc_price}`;
+            stage.appendChild(sc);
+          }
+
+          const body = document.createElement("div");
+          body.className = "chuni-card-body";
+
+          const title = document.createElement("div");
+          title.className = "chuni-song-title";
+          mountMarquee(title, isPlaceholder ? "???" : item.title, 44);
+
+          const req = document.createElement("div");
+          req.className = "chuni-requester";
+          mountMarquee(req, isPlaceholder ? "等待点歌" : `点歌：${item.requester_name}`, 40);
+
+          body.append(title, req);
+          card.append(stage, body);
+          gridEl.appendChild(card);
+        }
+        requestAnimationFrame(refreshAllMarquees);
+      }
+
+      render({ queue: [] }, false);
+
+      const sse = new EventSource("/api/events");
+      sse.onmessage = (ev) => {
+        try {
+          render(JSON.parse(ev.data), true);
+        } catch (_) {}
+      };
+    })();
+  </script>
+</body>
+</html>

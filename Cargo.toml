@@ -1,0 +1,42 @@
+[package]
+name = "chuni-picker-live"
+version = "0.1.0"
+edition = "2021"
+description = "External Bilibili danmaku song-request bridge & OBS overlay for ChuniPicker"
+license = "MIT"
+
+[lib]
+name = "chuni_picker_live"
+path = "src/lib.rs"
+
+[[bin]]
+name = "chuni-picker-live"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+tokio-tungstenite = { version = "0.26", features = ["native-tls"] }
+futures-util = "0.3"
+tokio-stream = { version = "0.1", features = ["sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+brotli = "7"
+unicode-normalization = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
