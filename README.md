@@ -31,4 +31,6 @@ build.bat
 
 本项目代码、文档与调试主要由 AI 编程工具辅助生成。使用前建议自行查看源码并评估风险。
 
+## 声明
+
 本项目与 BLCdanmu / blivechat、Bilibili 及 SEGA 无关联。
