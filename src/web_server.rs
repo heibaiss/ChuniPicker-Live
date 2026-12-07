@@ -144,8 +144,7 @@ async fn api_jacket(State(state): State<Arc<AppState>>, Path(id): Path<i32>) -> 
     }
     let configured_dir = state.game_data_dir_config();
     let png_opt = tokio::task::spawn_blocking(move || {
-        let dir = crate::game_assets::find_game_data_dir(&configured_dir)?;
-        crate::game_assets::load_jacket_png(&dir, id)
+        crate::game_assets::load_jacket_png_with_fallback(&configured_dir, id)
     })
     .await
     .ok()
@@ -435,6 +434,57 @@ async fn api_sim_danmaku(
     (StatusCode::OK, Json(outcome)).into_response()
 }
 
+fn is_same_origin_post(headers: &HeaderMap) -> bool {
+    if let Some(sfs) = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+    {
+        if !sfs.eq_ignore_ascii_case("same-origin") && !sfs.eq_ignore_ascii_case("none") {
+            return false;
+        }
+    }
+    if let Some(orig) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if orig.eq_ignore_ascii_case("null") {
+            return false;
+        }
+        let rest = if orig.len() >= 7 && orig[..7].eq_ignore_ascii_case("http://") {
+            &orig[7..]
+        } else if orig.len() >= 8 && orig[..8].eq_ignore_ascii_case("https://") {
+            &orig[8..]
+        } else {
+            return false;
+        };
+        let authority = rest.split('/').next().unwrap_or("");
+        return headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|h| authority.eq_ignore_ascii_case(h));
+    }
+    true
+}
+
+async fn guard_mutating_origin(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let m = req.method();
+    if m != axum::http::Method::GET
+        && m != axum::http::Method::HEAD
+        && m != axum::http::Method::OPTIONS
+        && !is_same_origin_post(req.headers())
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "message": "forbidden cross-origin request"
+            })),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/", get(get_dashboard))
@@ -463,6 +513,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/card-style", post(api_card_style))
         .route("/api/bili/config", post(api_bili_config))
         .route("/api/sim/danmaku", post(api_sim_danmaku))
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+        .layer(axum::middleware::from_fn(guard_mutating_origin))
         .with_state(state)
 }
 
@@ -528,5 +580,36 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), StatusCode::FORBIDDEN);
         }
+    }
+
+    #[tokio::test]
+    async fn cross_origin_mutating_requests_are_rejected() {
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let (addr, _st) = spawn_test_server(BiliMode::Manual).await;
+
+        let bad_origin = http
+            .post(format!("http://{addr}/api/queue/clear"))
+            .header("Origin", "http://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), StatusCode::FORBIDDEN);
+
+        let bad_sfs = http
+            .post(format!("http://{addr}/api/queue/clear"))
+            .header("Sec-Fetch-Site", "cross-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_sfs.status(), StatusCode::FORBIDDEN);
+
+        let good = http
+            .post(format!("http://{addr}/api/queue/clear"))
+            .header("Origin", format!("http://{addr}"))
+            .header("Sec-Fetch-Site", "same-origin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(good.status(), StatusCode::OK);
     }
 }

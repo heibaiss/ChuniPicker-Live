@@ -443,6 +443,15 @@ impl AppState {
         });
     }
 
+fn redact_blc_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(pos) = trimmed.find("/room/") {
+        trimmed[..pos].trim_end_matches('/').to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
     pub fn snapshot(&self) -> Snapshot {
         let cfg = self.config.read().unwrap().clone();
         let game = self.game_status.read().unwrap().clone();
@@ -460,7 +469,7 @@ impl AppState {
                 mode: cfg.bili.mode,
                 room_id: cfg.bili.room_id,
                 has_cookie: !cfg.bili.cookie.is_empty(),
-                blc_url: cfg.bili.blc_url,
+                blc_url: Self::redact_blc_url(&cfg.bili.blc_url),
                 blc_key_type: cfg.bili.blc_key_type,
                 api_base: cfg.bili.api_base,
                 access_key_id: cfg.bili.access_key_id,
@@ -1105,6 +1114,19 @@ impl AppState {
     }
 
     pub fn update_rules(&self, mut new_rules: QueueRules) -> Result<(), String> {
+        new_rules.max_queue_len = new_rules.max_queue_len.clamp(1, 50);
+        new_rules.max_history_len = new_rules.max_history_len.min(50);
+        new_rules.max_per_user = new_rules.max_per_user.min(50);
+        new_rules.prefixes = new_rules
+            .prefixes
+            .into_iter()
+            .map(|p| p.trim().chars().take(64).collect::<String>())
+            .filter(|p| !p.is_empty())
+            .take(32)
+            .collect();
+        new_rules.blocked_users.truncate(500);
+        new_rules.blocked_music_ids.truncate(2000);
+        new_rules.banner_text = new_rules.banner_text.trim().chars().take(500).collect();
         new_rules.card_style = if new_rules.card_style.eq_ignore_ascii_case("flat") {
             "flat".to_owned()
         } else {
@@ -1130,7 +1152,7 @@ impl AppState {
         let snapshot_cfg = {
             let mut cfg = self.config.write().unwrap();
             cfg.rules.banner_enabled = patch.banner_enabled;
-            cfg.rules.banner_text = patch.banner_text.trim().to_owned();
+            cfg.rules.banner_text = patch.banner_text.trim().chars().take(500).collect();
             cfg.rules.banner_position = normalize_banner_position(&patch.banner_position);
             cfg.rules.banner_align = normalize_banner_align(&patch.banner_align);
             cfg.rules.banner_offset_x = clamp_banner_offset(patch.banner_offset_x);
@@ -1168,6 +1190,45 @@ impl AppState {
     }
 
     pub fn update_bili_config(&self, patch: BiliConfigPatch) -> Result<(), String> {
+        let valid_api_base = match patch.api_base.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => {
+                if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err("OpenLive API 地址包含非法字符".to_owned());
+                }
+                let parsed = reqwest::Url::parse(s)
+                    .map_err(|_| "OpenLive API 地址格式无效".to_owned())?;
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err("OpenLive API 地址不允许包含认证信息".to_owned());
+                }
+                let host = parsed.host_str().unwrap_or("");
+                let is_local_http = parsed.scheme() == "http"
+                    && (host.eq_ignore_ascii_case("localhost")
+                        || host == "127.0.0.1"
+                        || host == "[::1]");
+                if !(parsed.scheme() == "https" && !host.is_empty()) && !is_local_http {
+                    return Err("OpenLive API 地址必须是 https:// 或本机测试地址".to_owned());
+                }
+                Some(s.to_owned())
+            }
+            _ => None,
+        };
+        let (valid_blc_url, inferred_blc_auth) = match patch.blc_url.as_deref().map(str::trim) {
+            Some(s) if !s.is_empty() => {
+                if s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err("BLCdanmu 地址包含非法字符".to_owned());
+                }
+                let parsed = crate::bili_proto::normalize_blc_endpoint(s)?;
+                let extracted_code = match parsed.inferred_key {
+                    Some((crate::config::BlcKeyType::AuthCode, code)) if !code.is_empty() => {
+                        Some(code)
+                    }
+                    _ => None,
+                };
+                (Some(Self::redact_blc_url(s)), extracted_code)
+            }
+            _ => (None, None),
+        };
+
         let snapshot_cfg = {
             let mut cfg = self.config.write().unwrap();
             cfg.bili.mode = patch.mode;
@@ -1181,18 +1242,14 @@ impl AppState {
                     cfg.bili.cookie = v.trim().to_owned();
                 }
             }
-            if let Some(v) = patch.blc_url {
-                if !v.trim().is_empty() {
-                    cfg.bili.blc_url = v.trim().to_owned();
-                }
+            if let Some(s) = valid_blc_url {
+                cfg.bili.blc_url = s;
             }
             if let Some(v) = patch.blc_key_type {
                 cfg.bili.blc_key_type = v;
             }
-            if let Some(v) = patch.api_base {
-                if !v.trim().is_empty() {
-                    cfg.bili.api_base = v.trim().to_owned();
-                }
+            if let Some(s) = valid_api_base {
+                cfg.bili.api_base = s;
             }
             if let Some(v) = patch.access_key_id {
                 cfg.bili.access_key_id = v.trim().to_owned();
@@ -1205,10 +1262,10 @@ impl AppState {
             if let Some(v) = patch.app_id {
                 cfg.bili.app_id = v;
             }
-            if let Some(v) = patch.auth_code {
-                if !v.trim().is_empty() {
-                    cfg.bili.auth_code = v.trim().to_owned();
-                }
+            if let Some(v) = patch.auth_code.filter(|s| !s.trim().is_empty()) {
+                cfg.bili.auth_code = v.trim().to_owned();
+            } else if let Some(code) = inferred_blc_auth {
+                cfg.bili.auth_code = code;
             }
             if let Some(v) = patch.enable_super_chat {
                 cfg.bili.enable_super_chat = v;
@@ -1899,5 +1956,59 @@ mod tests {
         let fb = snap.last_feedback.unwrap();
         assert!(fb.message.contains("[SC]"));
         assert!(!fb.message.contains("[SC插队]"));
+    }
+
+    #[test]
+    fn bili_config_validation_rejects_evil_host_and_redacts_blc_auth_code() {
+        let (tx, _) = watch::channel(0u64);
+        let state = AppState::new(AppConfig::default(), None, tx);
+
+        for bad_api in [
+            "http://127.0.0.1.evil.com/v2",
+            "http://localhost.evil.com/v2",
+            "http://example.com/v2",
+            "https://user:pass@live-open.biliapi.com",
+        ] {
+            let err = state
+                .update_bili_config(crate::config::BiliConfigPatch {
+                    mode: BiliMode::OpenLive,
+                    room_id: None,
+                    cookie: None,
+                    clear_cookie: None,
+                    blc_url: None,
+                    blc_key_type: None,
+                    api_base: Some(bad_api.to_owned()),
+                    access_key_id: None,
+                    access_key_secret: None,
+                    app_id: None,
+                    auth_code: None,
+                    enable_super_chat: None,
+                })
+                .unwrap_err();
+            assert!(!err.is_empty());
+        }
+
+        state
+            .update_bili_config(crate::config::BiliConfigPatch {
+                mode: BiliMode::Blc,
+                room_id: None,
+                cookie: None,
+                clear_cookie: None,
+                blc_url: Some("http://127.0.0.1:12450/room/SECRET_CODE?roomKeyType=2".to_owned()),
+                blc_key_type: Some(crate::config::BlcKeyType::AuthCode),
+                api_base: Some("https://live-open.biliapi.com".to_owned()),
+                access_key_id: None,
+                access_key_secret: None,
+                app_id: None,
+                auth_code: None,
+                enable_super_chat: None,
+            })
+            .unwrap();
+
+        let snap = state.snapshot();
+        assert!(snap.bili_config.has_auth_code);
+        assert!(!snap.bili_config.blc_url.contains("SECRET_CODE"));
+        assert_eq!(snap.bili_config.blc_url, "http://127.0.0.1:12450");
+        assert_eq!(state.bili_config().auth_code, "SECRET_CODE");
     }
 }

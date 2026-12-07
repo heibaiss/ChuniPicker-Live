@@ -1,6 +1,6 @@
 [package]
 name = "chuni-picker-live"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "External Bilibili danmaku song-request bridge & OBS overlay for ChuniPicker"
 license = "MIT"

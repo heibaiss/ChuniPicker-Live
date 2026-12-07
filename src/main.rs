@@ -3,10 +3,31 @@ use chuni_picker_live::config::AppConfig;
 use chuni_picker_live::hotkey::spawn_global_hotkeys;
 use chuni_picker_live::queue::{run_chuni_poller, AppState};
 use chuni_picker_live::web_server::build_router;
+use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+
+fn detect_lan_ipv4() -> Option<String> {
+    for target in ["223.5.5.5:53", "8.8.8.8:53"] {
+        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else {
+            continue;
+        };
+        if sock.connect(target).is_ok() {
+            if let Ok(local) = sock.local_addr() {
+                if let IpAddr::V4(ip) = local.ip() {
+                    let oct = ip.octets();
+                    let is_fake_tun = oct[0] == 198 && (oct[1] == 18 || oct[1] == 19);
+                    if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !is_fake_tun {
+                        return Some(ip.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
 fn parse_config_path() -> PathBuf {
     let mut args = std::env::args().skip(1);
@@ -63,8 +84,24 @@ async fn main() {
     };
     println!("====================================================");
     println!("  ChuniPicker-Live 已启动");
-    println!("  控制台地址 : http://{bind_addr}/");
-    println!("  OBS 歌单页 : http://{bind_addr}/obs");
+    if let Ok(addr) = listener.local_addr() {
+        if addr.ip().is_unspecified() {
+            let port = addr.port();
+            println!("  监听地址   : {bind_addr}");
+            println!("  本机控制台 : http://127.0.0.1:{port}/");
+            println!("  本机 OBS   : http://127.0.0.1:{port}/obs");
+            if let Some(lan_ip) = detect_lan_ipv4() {
+                println!("  局域网控制台: http://{lan_ip}:{port}/");
+                println!("  局域网 OBS : http://{lan_ip}:{port}/obs");
+            }
+        } else {
+            println!("  控制台地址 : http://{bind_addr}/");
+            println!("  OBS 歌单页 : http://{bind_addr}/obs");
+        }
+    } else {
+        println!("  控制台地址 : http://{bind_addr}/");
+        println!("  OBS 歌单页 : http://{bind_addr}/obs");
+    }
     println!("  配置文件   : {}", cfg_path.display());
     println!("====================================================");
 

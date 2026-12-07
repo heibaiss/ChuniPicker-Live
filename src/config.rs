@@ -39,7 +39,7 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind: "127.0.0.1:18088".to_owned(),
+            bind: "0.0.0.0:18088".to_owned(),
         }
     }
 }

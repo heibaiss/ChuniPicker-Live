@@ -175,12 +175,16 @@ async fn run_one_openlive_session(
         .cloned()
         .ok_or_else(|| "start 响应未返回 wss_link".to_owned())?;
 
-    let ws_res = connect_async(&ws_url).await;
+    let ws_res = tokio::time::timeout(Duration::from_secs(10), connect_async(&ws_url)).await;
     let (ws_stream, _) = match ws_res {
-        Ok(pair) => pair,
-        Err(e) => {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(e)) => {
             end_session(&http, &cfg, &game_id).await;
             return Err(format!("连接 WebSocket 失败: {e}"));
+        }
+        Err(_) => {
+            end_session(&http, &cfg, &game_id).await;
+            return Err("连接 WebSocket 超时".to_owned());
         }
     };
 
@@ -565,13 +569,16 @@ pub async fn run_one_direct_session_with_endpoints(
             .insert("User-Agent", HeaderValue::from_static(WEB_USER_AGENT));
         req.headers_mut()
             .insert("Origin", HeaderValue::from_static("https://live.bilibili.com"));
-        match connect_async(req).await {
-            Ok((stream, _)) => {
+        match tokio::time::timeout(Duration::from_secs(10), connect_async(req)).await {
+            Ok(Ok((stream, _))) => {
                 ws_stream_opt = Some(stream);
                 break;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 last_ws_err = e.to_string();
+            }
+            Err(_) => {
+                last_ws_err = "连接 WebSocket 超时".to_owned();
             }
         }
     }
@@ -724,8 +731,9 @@ pub async fn run_one_blc_session(
     let join_payload = build_blc_join_payload(&key_type, room_id, &auth_code)?;
 
     state.set_bili_status(BiliConnState::Connecting);
-    let (ws_stream, _) = connect_async(&parsed.ws_url)
+    let (ws_stream, _) = tokio::time::timeout(Duration::from_secs(10), connect_async(&parsed.ws_url))
         .await
+        .map_err(|_| format!("连接 BLCdanmu 超时 ({})", parsed.ws_url))?
         .map_err(|e| format!("连接 BLCdanmu 失败 ({}): {e}", parsed.ws_url))?;
     let (mut ws_write, mut ws_read) = ws_stream.split();
 

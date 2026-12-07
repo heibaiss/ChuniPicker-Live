@@ -651,7 +651,13 @@
       await navigator.clipboard.writeText(obsUrlInput.value);
       notify("已复制 OBS 歌单地址");
     } catch (_) {
+      obsUrlInput.focus();
       obsUrlInput.select();
+      try {
+        if (document.execCommand("copy")) {
+          notify("已复制 OBS 歌单地址");
+        }
+      } catch (_) {}
     }
   });
 

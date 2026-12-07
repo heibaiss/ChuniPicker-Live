@@ -1,9 +1,12 @@
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 fn rd_u16(b: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([b[off], b[off + 1]])
@@ -509,6 +512,232 @@ pub fn load_ui_asset_png(data_dir: &Path, key: &str) -> Option<Vec<u8>> {
     encode_rgba_png(w, h, &rgba)
 }
 
+fn is_safe_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+        return false;
+    }
+    let mut has_component = false;
+    for comp in Path::new(rel).components() {
+        match comp {
+            Component::Normal(_) => has_component = true,
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_component
+}
+
+fn xml_unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find('&') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(stripped) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = stripped;
+        } else if let Some(stripped) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = stripped;
+        } else if let Some(stripped) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = stripped;
+        } else if let Some(stripped) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = stripped;
+        } else if let Some(stripped) = after.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = stripped;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_tag(hay: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let s = hay.find(&open)? + open.len();
+    let e = hay[s..].find(&close)? + s;
+    Some(xml_unescape(hay[s..e].trim()))
+}
+
+fn natural_cmp_ascii(a: &str, b: &str) -> Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut i = 0usize;
+    let mut j = 0usize;
+    while i < ab.len() && j < bb.len() {
+        if ab[i].is_ascii_digit() && bb[j].is_ascii_digit() {
+            let i_start = i;
+            while i < ab.len() && ab[i].is_ascii_digit() {
+                i += 1;
+            }
+            let j_start = j;
+            while j < bb.len() && bb[j].is_ascii_digit() {
+                j += 1;
+            }
+            let a_digs = &ab[i_start..i];
+            let b_digs = &bb[j_start..j];
+            let a_trim = a_digs
+                .iter()
+                .position(|&c| c != b'0')
+                .map(|p| &a_digs[p..])
+                .unwrap_or(&[]);
+            let b_trim = b_digs
+                .iter()
+                .position(|&c| c != b'0')
+                .map(|p| &b_digs[p..])
+                .unwrap_or(&[]);
+            match a_trim.len().cmp(&b_trim.len()) {
+                Ordering::Equal => match a_trim.cmp(b_trim) {
+                    Ordering::Equal => {
+                        if a_digs.len() != b_digs.len() {
+                            return a_digs.len().cmp(&b_digs.len());
+                        }
+                    }
+                    ord => return ord,
+                },
+                ord => return ord,
+            }
+        } else {
+            let ac = ab[i].to_ascii_lowercase();
+            let bc = bb[j].to_ascii_lowercase();
+            match ac.cmp(&bc) {
+                Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+                ord => return ord,
+            }
+        }
+    }
+    ab.len().cmp(&bb.len())
+}
+
+fn extract_jacket_rel_from_xml(xml_path: &Path) -> Option<String> {
+    let meta = fs::metadata(xml_path).ok()?;
+    if meta.len() == 0 || meta.len() > 512 * 1024 {
+        return None;
+    }
+    let raw = fs::read(xml_path).ok()?;
+    let xml = String::from_utf8_lossy(&raw);
+    let blk = extract_tag(&xml, "jaketFile")?;
+    let rel = extract_tag(&blk, "path")?;
+    if is_safe_rel_path(&rel) {
+        Some(rel)
+    } else {
+        None
+    }
+}
+
+fn load_jacket_from_music_dir(dir: &Path) -> Option<Vec<u8>> {
+    if !dir.is_dir() {
+        return None;
+    }
+    if let Some(rel) = extract_jacket_rel_from_xml(&dir.join("Music.xml")) {
+        let p = dir.join(&rel);
+        if p.is_file()
+            && p.extension()
+                .and_then(|s| s.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
+        {
+            if let Some((w, h, rgba)) = decode_dds_region_rgba(&p, None, true) {
+                if let Some(png) = encode_rgba_png(w, h, &rgba) {
+                    return Some(png);
+                }
+            }
+        }
+    }
+
+    let entries = fs::read_dir(dir).ok()?;
+    let mut fallback_dds: Option<PathBuf> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
+        {
+            let fname = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if fname.starts_with("chu_ui_jacket") {
+                if let Some((w, h, rgba)) = decode_dds_region_rgba(&p, None, true) {
+                    if let Some(png) = encode_rgba_png(w, h, &rgba) {
+                        return Some(png);
+                    }
+                }
+                continue;
+            }
+            if fallback_dds.is_none() {
+                fallback_dds = Some(p);
+            }
+        }
+    }
+    if let Some(p) = fallback_dds {
+        let (w, h, rgba) = decode_dds_region_rgba(&p, None, true)?;
+        return encode_rgba_png(w, h, &rgba);
+    }
+    None
+}
+
+fn find_option_roots(configured_data_dir: &str, data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let trimmed = configured_data_dir.trim();
+    if !trimmed.is_empty() {
+        let p = PathBuf::from(trimmed);
+        candidates.push(p.join("option"));
+        if let Some(par) = p.parent() {
+            candidates.push(par.join("bin").join("option"));
+            candidates.push(par.join("option"));
+        }
+    }
+    if let Some(d) = data_dir {
+        candidates.push(d.join("option"));
+        if let Some(par) = d.parent() {
+            candidates.push(par.join("bin").join("option"));
+            candidates.push(par.join("option"));
+        }
+    }
+
+    let mut bases = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        bases.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            bases.push(dir.to_path_buf());
+        }
+    }
+    for base in bases {
+        let mut cur = base.as_path();
+        for _ in 0..=4 {
+            candidates.push(cur.join("bin").join("option"));
+            candidates.push(cur.join("option"));
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+    }
+
+    let mut unique = Vec::new();
+    for c in candidates {
+        if c.is_dir() && !unique.iter().any(|u: &PathBuf| u == &c) {
+            unique.push(c);
+        }
+    }
+    unique
+}
+
 pub fn load_jacket_png(data_dir: &Path, music_id: i32) -> Option<Vec<u8>> {
     if music_id < 0 {
         return None;
@@ -525,39 +754,80 @@ pub fn load_jacket_png(data_dir: &Path, music_id: i32) -> Option<Vec<u8>> {
     ];
 
     for folder in folder_candidates {
-        let dir = music_root.join(&folder);
-        if !dir.is_dir() {
-            continue;
+        if let Some(png) = load_jacket_from_music_dir(&music_root.join(&folder)) {
+            return Some(png);
         }
-        let entries = match fs::read_dir(&dir) {
-            Ok(e) => e,
-            Err(_) => continue,
+    }
+    None
+}
+
+type CachedRoots = (Instant, Option<PathBuf>, Vec<PathBuf>);
+static ASSET_ROOTS_CACHE: OnceLock<Mutex<HashMap<String, CachedRoots>>> = OnceLock::new();
+const ASSET_ROOTS_TTL: Duration = Duration::from_secs(5);
+
+fn cached_asset_roots(configured_data_dir: &str) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let key = configured_data_dir.trim();
+    let cache = ASSET_ROOTS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ts, data_dir, opt_roots)) = guard.get(key) {
+            if ts.elapsed() < ASSET_ROOTS_TTL {
+                return (data_dir.clone(), opt_roots.clone());
+            }
+        }
+    }
+
+    let data_dir = find_game_data_dir(key);
+    let opt_roots = find_option_roots(key, data_dir.as_deref());
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= 16 {
+            guard.clear();
+        }
+        guard.insert(
+            key.to_owned(),
+            (Instant::now(), data_dir.clone(), opt_roots.clone()),
+        );
+    }
+    (data_dir, opt_roots)
+}
+
+pub fn load_jacket_png_with_fallback(configured_data_dir: &str, music_id: i32) -> Option<Vec<u8>> {
+    if music_id < 0 {
+        return None;
+    }
+    let (data_dir, opt_roots) = cached_asset_roots(configured_data_dir);
+    let folder_candidates = [
+        format!("music{:04}", music_id),
+        format!("music{:05}", music_id),
+        format!("music{}", music_id),
+    ];
+
+    for opt_root in opt_roots {
+        let Ok(entries) = fs::read_dir(&opt_root) else {
+            continue;
         };
-        let mut fallback_dds: Option<PathBuf> = None;
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.extension()
-                .and_then(|s| s.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
-            {
-                let fname = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                if fname.starts_with("chu_ui_jacket") {
-                    let (w, h, rgba) = decode_dds_region_rgba(&p, None, true)?;
-                    return encode_rgba_png(w, h, &rgba);
-                }
-                if fallback_dds.is_none() {
-                    fallback_dds = Some(p);
+        let mut opt_dirs: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|n| !n.starts_with('.'))
+            .collect();
+        // Reverse natural order so newer option packs (e.g. A1000 > A999 > A002 > A001) win.
+        opt_dirs.sort_by(|a, b| natural_cmp_ascii(b, a));
+        for name in opt_dirs {
+            let music_root = opt_root.join(&name).join("music");
+            if !music_root.is_dir() {
+                continue;
+            }
+            for folder in &folder_candidates {
+                if let Some(png) = load_jacket_from_music_dir(&music_root.join(folder)) {
+                    return Some(png);
                 }
             }
         }
-        if let Some(p) = fallback_dds {
-            let (w, h, rgba) = decode_dds_region_rgba(&p, None, true)?;
-            return encode_rgba_png(w, h, &rgba);
-        }
+    }
+
+    if let Some(dir) = data_dir {
+        return load_jacket_png(&dir, music_id);
     }
     None
 }
@@ -583,7 +853,7 @@ pub fn load_local_aliases(configured_path: &str) -> HashMap<String, Vec<String>>
         let mut cur = base.as_path();
         for _ in 0..=3 {
             candidates.push(cur.join("aliases.json"));
-            candidates.push(cur.join("rust_ChuniPicker").join("aliases.json"));
+            candidates.push(cur.join("ChuniPicker").join("aliases.json"));
             match cur.parent() {
                 Some(p) => cur = p,
                 None => break,
@@ -603,4 +873,120 @@ pub fn load_local_aliases(configured_path: &str) -> HashMap<String, Vec<String>>
         }
     }
     HashMap::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_uncompressed_rgba_dds(w: u32, h: u32, rgba_pixel: [u8; 4]) -> Vec<u8> {
+        let mut dds = vec![0u8; 128 + (w * h * 4) as usize];
+        dds[0..4].copy_from_slice(b"DDS ");
+        dds[4..8].copy_from_slice(&124u32.to_le_bytes());
+        dds[12..16].copy_from_slice(&h.to_le_bytes());
+        dds[16..20].copy_from_slice(&w.to_le_bytes());
+        dds[80..84].copy_from_slice(&0x40u32.to_le_bytes()); // DDPF_RGB
+        dds[88..92].copy_from_slice(&32u32.to_le_bytes());
+        dds[92..96].copy_from_slice(&0x0000_00ffu32.to_le_bytes());
+        dds[96..100].copy_from_slice(&0x0000_ff00u32.to_le_bytes());
+        dds[100..104].copy_from_slice(&0x00ff_0000u32.to_le_bytes());
+        dds[104..108].copy_from_slice(&0xff00_0000u32.to_le_bytes());
+        for px in dds[128..].chunks_exact_mut(4) {
+            px.copy_from_slice(&rgba_pixel);
+        }
+        dds
+    }
+
+    #[test]
+    fn option_jacket_fallback_overrides_a000_and_rejects_traversal() {
+        let tmp = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("test_tmp_jackets");
+        let _ = fs::remove_dir_all(&tmp);
+
+        let a000_song = tmp.join("data").join("A000").join("music").join("music0196");
+        let opt1_song = tmp.join("bin").join("option").join("A001").join("music").join("music0196");
+        let opt2_song = tmp.join("bin").join("option").join("A002").join("music").join("music0196");
+        let bad_song = tmp.join("bin").join("option").join("A003").join("music").join("music0999");
+        fs::create_dir_all(&a000_song).unwrap();
+        fs::create_dir_all(&opt1_song).unwrap();
+        fs::create_dir_all(&opt2_song).unwrap();
+        fs::create_dir_all(&bad_song).unwrap();
+
+        fs::write(
+            a000_song.join("CHU_UI_Jacket_0196.dds"),
+            make_uncompressed_rgba_dds(4, 4, [10, 20, 30, 255]),
+        )
+        .unwrap();
+        fs::write(
+            opt1_song.join("CHU_UI_Jacket_0196.dds"),
+            make_uncompressed_rgba_dds(4, 4, [40, 50, 60, 255]),
+        )
+        .unwrap();
+        fs::write(
+            opt2_song.join("custom_cover.dds"),
+            make_uncompressed_rgba_dds(4, 4, [200, 100, 50, 255]),
+        )
+        .unwrap();
+        fs::write(
+            opt2_song.join("Music.xml"),
+            "<MusicData><jaketFile><path>custom_cover.dds</path></jaketFile></MusicData>",
+        )
+        .unwrap();
+
+        fs::write(
+            bad_song.join("Music.xml"),
+            "<MusicData><jaketFile><path>../../A001/music/music0196/CHU_UI_Jacket_0196.dds</path></jaketFile></MusicData>",
+        )
+        .unwrap();
+
+        let data_cfg = tmp.join("data").to_string_lossy().into_owned();
+        let png = load_jacket_png_with_fallback(&data_cfg, 196).expect("should find jacket in A002");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        // Verify A002 overrode A001/A000 by comparing against direct A000 load
+        let png_a000 = load_jacket_png(&tmp.join("data"), 196).unwrap();
+        assert_ne!(png, png_a000);
+
+        // Traversal path in Music.xml with no valid .dds in bad_song must return None
+        assert!(load_jacket_png_with_fallback(&data_cfg, 999).is_none());
+
+        // Natural option ordering (A1000 overrides A999), XML &amp; unescape, and corrupt chu_ui_jacket fallback
+        let opt999_song = tmp.join("bin").join("option").join("A999").join("music").join("music0321");
+        let opt1000_song = tmp.join("bin").join("option").join("A1000").join("music").join("music0321");
+        let corrupt_song = tmp.join("bin").join("option").join("A001").join("music").join("music0322");
+        fs::create_dir_all(&opt999_song).unwrap();
+        fs::create_dir_all(&opt1000_song).unwrap();
+        fs::create_dir_all(&corrupt_song).unwrap();
+        fs::write(
+            opt999_song.join("CHU_UI_Jacket_0321.dds"),
+            make_uncompressed_rgba_dds(4, 4, [1, 2, 3, 255]),
+        )
+        .unwrap();
+        fs::write(
+            opt1000_song.join("a&b_cover.dds"),
+            make_uncompressed_rgba_dds(4, 4, [210, 120, 30, 255]),
+        )
+        .unwrap();
+        fs::write(
+            opt1000_song.join("Music.xml"),
+            "<MusicData><jaketFile><path>a&amp;b_cover.dds</path></jaketFile></MusicData>",
+        )
+        .unwrap();
+        fs::write(corrupt_song.join("CHU_UI_Jacket_0322.dds"), b"NOT_DDS").unwrap();
+        fs::write(
+            corrupt_song.join("fallback_cover.dds"),
+            make_uncompressed_rgba_dds(4, 4, [90, 180, 70, 255]),
+        )
+        .unwrap();
+
+        let png_321 = load_jacket_png_with_fallback(&data_cfg, 321).expect("A1000 should override A999");
+        let png_321_999 = load_jacket_from_music_dir(&opt999_song).unwrap();
+        assert_ne!(png_321, png_321_999);
+
+        let png_322 = load_jacket_png_with_fallback(&data_cfg, 322).expect("corrupt jacket should fall back");
+        assert!(png_322.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }
